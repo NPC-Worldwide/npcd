@@ -1,0 +1,10 @@
+# Do not package build artifacts, IDE files, or the Rust target directory.
+.dart_tool/
+.flutter-plugins*
+.idea/
+.vscode/
+*.iml
+*.lock
+target/
+build/
+node_modules/

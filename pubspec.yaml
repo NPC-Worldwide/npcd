@@ -1,0 +1,36 @@
+name: npcd
+description: NPC mobile primitives for Flutter — FFI to npcrs, jinx execution, voice, local DB, and OS integrations.
+version: 0.1.0
+homepage: https://github.com/npc-worldwide/npc-core
+repository: https://github.com/npc-worldwide/npc-core/tree/main/npcd
+issue_tracker: https://github.com/npc-worldwide/npc-core/issues
+
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+  flutter: ">=3.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  ffi: ^2.1.0
+  path_provider: ^2.1.1
+  sqflite: ^2.3.0
+  path: ^1.8.3
+  speech_to_text: ^7.4.0
+  flutter_tts: ^4.2.0
+  installed_apps: ^1.6.0
+  url_launcher: ^6.3.1
+  permission_handler: ^11.0.1
+  geolocator: ^13.0.2
+  flutter_local_notifications: ^17.0.0
+  shared_preferences: ^2.2.2
+  android_intent_plus: ^5.0.2
+  intl: ">=0.19.0 <0.21.0"
+
+dev_dependencies:
+  flutter_lints: ^5.0.0
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true
