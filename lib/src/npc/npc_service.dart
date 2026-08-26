@@ -7,6 +7,7 @@ library;
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
 import 'package:path_provider/path_provider.dart';
@@ -159,6 +160,150 @@ class NpcService {
     } catch (e) {
       return 'Error: $e';
     }
+  }
+
+  /// One agent turn with the team's jinxes compiled into native tools.
+  ///
+  /// Returns the decoded FFI payload: `content` (final text, when present),
+  /// `tool_calls` (list of `{id, name, arguments}`), or `error`.
+  /// [enabledJinxes] limits which jinxes are offered; null/empty offers all.
+  Map<String, dynamic> sendCommandTools(
+    String input, {
+    List<String>? enabledJinxes,
+  }) {
+    if (!_isInitialized || _shell == null) {
+      return {'error': 'NPC kernel not initialized. Call initialize() first.'};
+    }
+    try {
+      final inputPtr = input.toNativeUtf8();
+      final enabledPtr = jsonEncode(enabledJinxes ?? const []).toNativeUtf8();
+      final resultPtr =
+          _bindings!.shellProcessCommandTools(_shell!, inputPtr, enabledPtr);
+      calloc.free(inputPtr);
+      calloc.free(enabledPtr);
+      final jsonStr = _readAndFreeString(resultPtr);
+      return jsonDecode(jsonStr) as Map<String, dynamic>;
+    } catch (e) {
+      return {'error': 'Error: $e'};
+    }
+  }
+
+  /// Continue the turn by feeding executed tool results back into npcrs.
+  ///
+  /// [results] are `[{'id': toolCallId, 'name': jinxName, 'result': output}]`.
+  Map<String, dynamic> continueWithToolResults(
+    List<Map<String, String>> results, {
+    List<String>? enabledJinxes,
+  }) {
+    if (!_isInitialized || _shell == null) {
+      return {'error': 'NPC kernel not initialized. Call initialize() first.'};
+    }
+    try {
+      final resultsPtr = jsonEncode(results).toNativeUtf8();
+      final enabledPtr = jsonEncode(enabledJinxes ?? const []).toNativeUtf8();
+      final resultPtr =
+          _bindings!.shellPushToolResults(_shell!, resultsPtr, enabledPtr);
+      calloc.free(resultsPtr);
+      calloc.free(enabledPtr);
+      final jsonStr = _readAndFreeString(resultPtr);
+      return jsonDecode(jsonStr) as Map<String, dynamic>;
+    } catch (e) {
+      return {'error': 'Error: $e'};
+    }
+  }
+
+  /// Like [sendCommandTools] but runs the blocking FFI call (which includes
+  /// full local-model inference inside npcrs) on a worker isolate so the UI
+  /// isolate stays responsive. Without this, a long inference on the main
+  /// thread triggers an Android ANR and the process gets killed mid-turn,
+  /// losing the response.
+  Future<Map<String, dynamic>> sendCommandToolsAsync(
+    String input, {
+    List<String>? enabledJinxes,
+  }) {
+    if (!_isInitialized || _shell == null) {
+      return Future.value(
+          {'error': 'NPC kernel not initialized. Call initialize() first.'});
+    }
+    final shellAddr = _shell!.address;
+    final enabledJson = jsonEncode(enabledJinxes ?? const []);
+    return Isolate.run(() => _blockingToolTurn(shellAddr, input, enabledJson));
+  }
+
+  /// Async counterpart of [continueWithToolResults]; see [sendCommandToolsAsync].
+  Future<Map<String, dynamic>> continueWithToolResultsAsync(
+    List<Map<String, String>> results, {
+    List<String>? enabledJinxes,
+  }) {
+    if (!_isInitialized || _shell == null) {
+      return Future.value(
+          {'error': 'NPC kernel not initialized. Call initialize() first.'});
+    }
+    final shellAddr = _shell!.address;
+    final resultsJson = jsonEncode(results);
+    final enabledJson = jsonEncode(enabledJinxes ?? const []);
+    return Isolate.run(
+        () => _blockingToolResults(shellAddr, resultsJson, enabledJson));
+  }
+
+  /// Worker-isolate body for [sendCommandToolsAsync].
+  ///
+  /// The library is already loaded in the process, so opening it here returns
+  /// the same loaded library, and the shell pointer address refers to the
+  /// same Rust state. Calls must be sequential (no concurrent tool turns).
+  static Map<String, dynamic> _blockingToolTurn(
+      int shellAddr, String input, String enabledJson) {
+    try {
+      final bindings = NpcrsBindings();
+      final shell = Pointer<Void>.fromAddress(shellAddr);
+      final inputPtr = input.toNativeUtf8();
+      final enabledPtr = enabledJson.toNativeUtf8();
+      final resultPtr =
+          bindings.shellProcessCommandTools(shell, inputPtr, enabledPtr);
+      calloc.free(inputPtr);
+      calloc.free(enabledPtr);
+      if (resultPtr == nullptr) return {'error': 'null result from npcrs'};
+      final jsonStr = resultPtr.toDartString();
+      bindings.freeString(resultPtr);
+      return jsonDecode(jsonStr) as Map<String, dynamic>;
+    } catch (e) {
+      return {'error': 'Error: $e'};
+    }
+  }
+
+  /// Worker-isolate body for [continueWithToolResultsAsync].
+  static Map<String, dynamic> _blockingToolResults(
+      int shellAddr, String resultsJson, String enabledJson) {
+    try {
+      final bindings = NpcrsBindings();
+      final shell = Pointer<Void>.fromAddress(shellAddr);
+      final resultsPtr = resultsJson.toNativeUtf8();
+      final enabledPtr = enabledJson.toNativeUtf8();
+      final resultPtr =
+          bindings.shellPushToolResults(shell, resultsPtr, enabledPtr);
+      calloc.free(resultsPtr);
+      calloc.free(enabledPtr);
+      if (resultPtr == nullptr) return {'error': 'null result from npcrs'};
+      final jsonStr = resultPtr.toDartString();
+      bindings.freeString(resultPtr);
+      return jsonDecode(jsonStr) as Map<String, dynamic>;
+    } catch (e) {
+      return {'error': 'Error: $e'};
+    }
+  }
+
+  /// Clear the tool-calling conversation history held by npcrs.
+  void clearToolHistory() {
+    if (_shell == null || _bindings == null) return;
+    _bindings!.shellClearMessages(_shell!);
+  }
+
+  /// Ask npcrs to stop any in-flight local inference at the next token. The
+  /// blocking turn call on the worker isolate then returns promptly with its
+  /// partial output. Safe to call when nothing is running.
+  void cancelInference() {
+    if (_bindings == null) return;
+    _bindings!.cancelInference();
   }
 
   /// Switch to a different NPC.

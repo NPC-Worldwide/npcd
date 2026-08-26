@@ -96,6 +96,11 @@ class _AgentAction {
 /// Host apps provide the inference backend (local GGUF via fllama, remote API
 /// via [NpcService], etc.) by supplying [inference]. They may also register
 /// custom jinx handlers on [JinxExecutor.instance].
+///
+/// This mirrors the npcpy check_llm_command flow:
+///   - First inference decides the action sequence (answer vs invoke_jinx).
+///   - For invoke_jinx, the jinx is executed and its output is the step output.
+///   - For answer, a second inference is run with a direct-answer prompt.
 class AgentNpcChatService {
   final String npcName;
   final String appName;
@@ -168,9 +173,6 @@ class AgentNpcChatService {
   }
 
   /// Default system prompt builder.
-  ///
-  /// Instructs the model to decide between direct answers and jinx invocations,
-  /// and lists every available jinx with its schema.
   Future<String> _defaultSystemPrompt(String activeNpc, String teamContext) async {
     final buffer = StringBuffer();
     buffer.writeln('You are $activeNpc, the on-device assistant for $appName.');
@@ -181,12 +183,9 @@ class AgentNpcChatService {
       buffer.writeln(teamContext);
     }
     buffer.writeln('');
-    buffer.writeln('Determine the nature of the user\'s request:');
-    buffer.writeln('1. Should a jinx be invoked? A jinx is a template-execution script that controls the device or app.');
-    buffer.writeln('2. Is it a general knowledge question?');
-    buffer.writeln('');
-    buffer.writeln('Use jinxes ONLY for device/app actions listed below.');
-    buffer.writeln('For general questions, answer directly without a jinx.');
+    buffer.writeln('You control this device by invoking jinxes (template-execution scripts).');
+    buffer.writeln('EVERY device/app/camera/maps/settings/phone/wifi/flashlight request MUST be answered with a JSON action array.');
+    buffer.writeln('General knowledge or chat questions use the answer action.');
     buffer.writeln('');
     buffer.writeln('Available jinxes:');
     for (final jinx in _jinxes) {
@@ -196,27 +195,47 @@ class AgentNpcChatService {
       }
     }
     buffer.writeln('');
-    buffer.writeln('To use a jinx, return ONLY a JSON array like:');
-    buffer.writeln('[{"action": "invoke_jinx", "jinx_name": "open_app", "arguments": {"app_name": "Maps"}}]');
+    buffer.writeln('MANDATORY FORMAT: output ONLY a JSON array. No markdown, no prose, no emoji, no explanation. Begin with [ and end with ].');
     buffer.writeln('');
-    buffer.writeln('For direct answers, return:');
-    buffer.writeln('[{"action": "answer"}]');
+    buffer.writeln('USAGE EXAMPLES — your entire response must be exactly the JSON shown after =>:');
+    buffer.writeln('User: "Open the camera"              => [{"action":"invoke_jinx","jinx_name":"open_camera"}]');
+    buffer.writeln('User: "Take a photo"                 => [{"action":"invoke_jinx","jinx_name":"open_camera"}]');
+    buffer.writeln('User: "Open Maps"                    => [{"action":"invoke_jinx","jinx_name":"open_maps"}]');
+    buffer.writeln('User: "Navigate home"                => [{"action":"invoke_jinx","jinx_name":"open_maps","arguments":{"input":"home"}}]');
+    buffer.writeln('User: "Open Settings"                => [{"action":"invoke_jinx","jinx_name":"open_settings"}]');
+    buffer.writeln('User: "Open Bluetooth settings"      => [{"action":"invoke_jinx","jinx_name":"open_settings","arguments":{"input":"bluetooth"}}]');
+    buffer.writeln('User: "Turn on Wi-Fi"                => [{"action":"invoke_jinx","jinx_name":"toggle_wifi","arguments":{"input":"on"}}]');
+    buffer.writeln('User: "Turn off flashlight"          => [{"action":"invoke_jinx","jinx_name":"toggle_flashlight","arguments":{"input":"off"}}]');
+    buffer.writeln('User: "Open Calculator"              => [{"action":"invoke_jinx","jinx_name":"open_app","arguments":{"input":"calculator"}}]');
+    buffer.writeln('User: "Call Mom"                     => [{"action":"invoke_jinx","jinx_name":"call_contact","arguments":{"input":"Mom"}}]');
+    buffer.writeln('User: "What is 2+2?"                 => [{"action":"answer"}]');
+    buffer.writeln('User: "Tell me a joke"               => [{"action":"answer"}]');
     buffer.writeln('');
-    buffer.writeln('Return only the JSON. No markdown, no explanation outside the JSON.');
-    buffer.writeln('Keep responses concise and helpful for mobile.');
+    buffer.writeln('RULES:');
+    buffer.writeln('1. Device/app/camera/maps/settings/phone requests MUST use invoke_jinx.');
+    buffer.writeln('2. If no jinx matches exactly, still try the closest jinx instead of answering directly.');
+    buffer.writeln('3. Output ONLY the JSON array. Nothing else.');
     return buffer.toString();
   }
 
   /// Build the full prompt string from the current message history.
-  String _buildPrompt() {
+  String _buildPrompt({bool appendJsonInstruction = false}) {
     final buffer = StringBuffer();
-    for (final message in _messages) {
+    final userIdx = _messages.lastIndexWhere((m) => m.role == AgentMessageRole.user);
+    for (int i = 0; i < _messages.length; i++) {
+      final message = _messages[i];
       final roleLabel = switch (message.role) {
         AgentMessageRole.system => 'System',
         AgentMessageRole.user => 'User',
         AgentMessageRole.assistant => 'Assistant',
       };
-      buffer.writeln('$roleLabel: ${message.text}');
+      var text = message.text;
+      if (appendJsonInstruction && i == userIdx) {
+        text = '$text\n\nMANDATORY: respond with ONLY a JSON array of actions, starting with [ and ending with ]. '
+            'Example: [{"action":"invoke_jinx","jinx_name":"open_camera"}] or [{"action":"answer"}]. '
+            'No markdown, no prose, no emoji, no explanation.';
+      }
+      buffer.writeln('$roleLabel: $text');
     }
     buffer.writeln('Assistant:');
     return buffer.toString().trim();
@@ -262,71 +281,79 @@ class AgentNpcChatService {
       return;
     }
 
-    String? finalResponse;
-    for (int i = 0; i < maxIterations; i++) {
-      yield AgentThinking(i == 0 ? 'Thinking...' : 'Synthesizing...');
-
-      final output = await inference(_buildPrompt());
-      if (output.isEmpty) {
-        finalResponse = 'The model returned an empty response.';
-        break;
-      }
-
-      final actions = _extractActions(output);
-      if (actions != null && actions.isNotEmpty) {
-        bool hadJinx = false;
-
-        for (final action in actions) {
-          if (action.action == 'invoke_jinx' && action.jinxName != null) {
-            hadJinx = true;
-            yield AgentJinxCall(action.jinxName!, action.arguments ?? {});
-
-            final jinx = _jinxes.firstWhere(
-              (j) => j.jinxName == action.jinxName,
-              orElse: () => JinxDefinition(
-                jinxName: '',
-                description: '',
-                inputs: [],
-                steps: [],
-              ),
-            );
-
-            String result;
-            if (jinx.jinxName.isEmpty) {
-              result = 'Error: jinx "${action.jinxName}" not found.';
-            } else {
-              result = await _executor.execute(jinx, action.arguments ?? {});
-            }
-
-            yield AgentJinxResult(action.jinxName!, result);
-
-            _messages.add(AgentMessage(
-              role: AgentMessageRole.assistant,
-              text: '[Tool Call: ${action.jinxName}(${jsonEncode(action.arguments)})]',
-            ));
-            _messages.add(AgentMessage(
-              role: AgentMessageRole.user,
-              text: '[Tool Result]:\n$result',
-            ));
-            _trimMessages();
-          }
-        }
-
-        if (hadJinx) continue;
-
-        finalResponse = output.trim();
-        _messages.add(AgentMessage(role: AgentMessageRole.assistant, text: finalResponse));
-        break;
-      }
-
-      finalResponse = output.trim();
-      _messages.add(AgentMessage(role: AgentMessageRole.assistant, text: finalResponse));
-      break;
+    // Turn 1: ask the model to choose actions.
+    yield AgentThinking('Thinking...');
+    final actionOutput = await inference(_buildPrompt(appendJsonInstruction: true));
+    if (actionOutput.isEmpty) {
+      _messages.add(AgentMessage(role: AgentMessageRole.assistant, text: 'The model returned an empty response.'));
+      yield AgentResponse('The model returned an empty response.');
+      return;
     }
 
-    finalResponse ??= 'Agent reached the maximum number of iterations without a final answer.';
+    final actions = _extractActions(actionOutput) ?? [];
+    if (actions.isEmpty) {
+      final response = actionOutput.trim();
+      _messages.add(AgentMessage(role: AgentMessageRole.assistant, text: response));
+      yield AgentResponse(response);
+      return;
+    }
+
+    final stepOutputs = <String>[];
+
+    for (final action in actions) {
+      if (action.action == 'invoke_jinx' && action.jinxName != null) {
+        yield AgentJinxCall(action.jinxName!, action.arguments ?? {});
+
+        final jinx = _jinxes.firstWhere(
+          (j) => j.jinxName == action.jinxName,
+          orElse: () => JinxDefinition(
+            jinxName: '',
+            description: '',
+            inputs: [],
+            steps: [],
+          ),
+        );
+
+        String result;
+        if (jinx.jinxName.isEmpty) {
+          result = 'Error: jinx "${action.jinxName}" not found.';
+        } else {
+          result = await _executor.execute(jinx, action.arguments ?? {});
+        }
+
+        yield AgentJinxResult(action.jinxName!, result);
+        stepOutputs.add(result);
+
+        _messages.add(AgentMessage(
+          role: AgentMessageRole.assistant,
+          text: '[Tool Call: ${action.jinxName}(${jsonEncode(action.arguments)})]',
+        ));
+        _messages.add(AgentMessage(
+          role: AgentMessageRole.user,
+          text: '[Tool Result]:\n$result',
+        ));
+        _trimMessages();
+      } else {
+        // action == "answer"
+        yield AgentThinking('Answering...');
+        final answerPrompt = _directAnswerPrompt(userInput);
+        final answer = await inference(answerPrompt);
+        final response = answer.trim().isEmpty ? actionOutput.trim() : answer.trim();
+        stepOutputs.add(response);
+        _messages.add(AgentMessage(role: AgentMessageRole.assistant, text: response));
+        _trimMessages();
+      }
+    }
+
+    final finalResponse = stepOutputs.isEmpty
+        ? 'No response was produced.'
+        : (stepOutputs.length == 1 ? stepOutputs.first : stepOutputs.join('\n'));
 
     yield AgentResponse(finalResponse);
+  }
+
+  String _directAnswerPrompt(String command) {
+    return 'The user asked: $command\n\nProvide a direct answer. Do not reference tools or jinxes.';
   }
 
   /// Clear conversation history but keep the system prompt.

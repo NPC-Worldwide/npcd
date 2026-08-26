@@ -3,8 +3,9 @@ library;
 
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:installed_apps/installed_apps.dart';
-import 'package:url_launcher/url_launcher.dart';
+import 'package:android_intent_plus/android_intent.dart';
 
 /// Service for opening the device camera app.
 class CameraService {
@@ -25,18 +26,20 @@ class CameraService {
   /// cannot be launched directly.
   Future<bool> openCamera() async {
     if (Platform.isAndroid) {
-      if (await _tryLaunchUrl('intent://#Intent;action=android.media.action.IMAGE_CAPTURE;end')) {
+      // Standard image-capture intent is the most reliable fallback.
+      try {
+        await AndroidIntent(action: 'android.media.action.IMAGE_CAPTURE').launch();
         return true;
-      }
-      if (await _tryLaunchUrl('android.media.action.IMAGE_CAPTURE')) {
-        return true;
+      } catch (e) {
+        debugPrint('IMAGE_CAPTURE intent failed: $e');
       }
 
       const commonCameraPackages = [
-        'com.android.camera',
         'com.google.android.GoogleCamera',
-        'com.oneplus.camera',
+        'com.android.camera',
+        'com.google.android.apps.camera',
         'com.sec.android.app.camera',
+        'com.oneplus.camera',
         'com.huawei.camera',
         'com.motorola.camera',
         'com.sonyericsson.android.camera',
@@ -65,25 +68,13 @@ class CameraService {
         await InstalledApps.startApp(anyCameraApp.packageName);
         return true;
       } catch (_) {
-        // Fall through to content URI attempt.
+        // Fall through.
       }
 
-      return _tryLaunchUrl('content://media/external/images/media');
+      return false;
     }
 
-    return _tryLaunchUrl('photos-redirect://');
-  }
-
-  Future<bool> _tryLaunchUrl(String urlString) async {
-    try {
-      final uri = Uri.parse(urlString);
-      if (await canLaunchUrl(uri)) {
-        await launchUrl(uri);
-        return true;
-      }
-    } catch (_) {
-      // Ignore.
-    }
+    // iOS cannot launch the Camera app directly.
     return false;
   }
 }

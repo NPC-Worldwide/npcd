@@ -82,6 +82,24 @@ typedef NpcShellSetModelNative = Void Function(
 typedef NpcShellSetModelDart = void Function(
     Pointer<NpcShell>, Pointer<Utf8>, Pointer<Utf8>);
 
+// Tool-calling turn loop
+typedef NpcShellProcessCommandToolsNative = Pointer<Utf8> Function(
+    Pointer<NpcShell>, Pointer<Utf8>, Pointer<Utf8>);
+typedef NpcShellProcessCommandToolsDart = Pointer<Utf8> Function(
+    Pointer<NpcShell>, Pointer<Utf8>, Pointer<Utf8>);
+
+typedef NpcShellPushToolResultsNative = Pointer<Utf8> Function(
+    Pointer<NpcShell>, Pointer<Utf8>, Pointer<Utf8>);
+typedef NpcShellPushToolResultsDart = Pointer<Utf8> Function(
+    Pointer<NpcShell>, Pointer<Utf8>, Pointer<Utf8>);
+
+typedef NpcShellClearMessagesNative = Void Function(Pointer<NpcShell>);
+typedef NpcShellClearMessagesDart = void Function(Pointer<NpcShell>);
+
+// Inference cancellation
+typedef NpcCancelInferenceNative = Void Function();
+typedef NpcCancelInferenceDart = void Function();
+
 // API key management
 typedef NpcSetApiKeyNative = Void Function(Pointer<Utf8>, Pointer<Utf8>);
 typedef NpcSetApiKeyDart = void Function(Pointer<Utf8>, Pointer<Utf8>);
@@ -114,6 +132,14 @@ class NpcrsBindings {
   late final NpcShellProcessCommandDart shellProcessCommand;
   late final NpcShellSetModelDart shellSetModel;
   late final NpcSetApiKeyDart setApiKey;
+
+  // Tool-calling turn loop
+  late final NpcShellProcessCommandToolsDart shellProcessCommandTools;
+  late final NpcShellPushToolResultsDart shellPushToolResults;
+  late final NpcShellClearMessagesDart shellClearMessages;
+
+  // Inference cancellation
+  late final NpcCancelInferenceDart cancelInference;
 
   NpcrsBindings({DynamicLibrary? library}) {
     _lib = library ?? _loadLibrary();
@@ -174,5 +200,15 @@ class NpcrsBindings {
         NpcShellSetModelDart>('npcrs_shell_set_model');
     setApiKey = _lib.lookupFunction<NpcSetApiKeyNative, NpcSetApiKeyDart>(
         'npcrs_set_api_key');
+
+    shellProcessCommandTools = _lib.lookupFunction<
+        NpcShellProcessCommandToolsNative,
+        NpcShellProcessCommandToolsDart>('npcrs_shell_process_command_tools');
+    shellPushToolResults = _lib.lookupFunction<NpcShellPushToolResultsNative,
+        NpcShellPushToolResultsDart>('npcrs_shell_push_tool_results');
+    shellClearMessages = _lib.lookupFunction<NpcShellClearMessagesNative,
+        NpcShellClearMessagesDart>('npcrs_shell_clear_messages');
+    cancelInference = _lib.lookupFunction<NpcCancelInferenceNative,
+        NpcCancelInferenceDart>('npcrs_cancel_inference');
   }
 }

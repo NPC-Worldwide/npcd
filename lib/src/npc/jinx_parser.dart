@@ -46,7 +46,7 @@ class JinxParser {
       }
 
       // Top-level key: value
-      final topMatch = RegExp(r'^(\w+):\s*(.*)\$').firstMatch(line);
+      final topMatch = RegExp(r'^(\w+):\s*(.*)').firstMatch(line);
       if (topMatch != null && !line.startsWith('  ') && !line.startsWith('-')) {
         final key = topMatch.group(1)!;
         final value = topMatch.group(2)!.trim();
@@ -77,7 +77,7 @@ class JinxParser {
       }
 
       // List item under current key
-      final listMatch = RegExp(r'^-\s*(.*)\$').firstMatch(line);
+      final listMatch = RegExp(r'^\s*-\s*(.*)').firstMatch(line);
       if (listMatch != null) {
         final value = listMatch.group(1)!.trim();
         if (currentKey == 'inputs') {
@@ -93,7 +93,7 @@ class JinxParser {
       }
 
       // Nested key under step
-      final nestedMatch = RegExp(r'^\s+(\w+):\s*(.*)\$').firstMatch(line);
+      final nestedMatch = RegExp(r'^\s+(\w+):\s*(.*)').firstMatch(line);
       if (nestedMatch != null) {
         final nKey = nestedMatch.group(1)!;
         final nVal = nestedMatch.group(2)!.trim();
